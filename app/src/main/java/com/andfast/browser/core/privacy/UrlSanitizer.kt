@@ -1,7 +1,5 @@
 package com.andfast.browser.core.privacy
 
-import com.andfast.browser.core.model.PrivacySettings
-import com.andfast.browser.core.model.SearchEngine
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -12,11 +10,16 @@ data class SanitizeResult(
     val removedParams: List<String>
 )
 
+/**
+ * Permanently enforces:
+ * - Tracking parameter removal (utm_*, fbclid, gclid, etc.)
+ * - HTTPS-Only for clearnet domains (preserves http:// for .onion inside Tor E2EE)
+ * - DuckDuckGo .onion as the exclusive search engine
+ */
 object UrlSanitizer {
 
     const val DUCKDUCKGO_ONION_BASE =
         "https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/"
-    const val DUCKDUCKGO_CLEARNET_BASE = "https://duckduckgo.com/"
     const val HOME_URL = "about:blank"
 
     private val TRACKING_PARAM_PREFIXES = listOf("utm_", "ga_", "hsa_", "oly_", "pk_", "mtm_")
@@ -27,7 +30,7 @@ object UrlSanitizer {
         "mkt_tok", "vero_id", "vero_conv", "rb_clickid", "s_kwcid", "wickedid",
         "twclid", "ttclid", "li_fat_id", "si", "spm", "scm", "ref_src", "ref_url",
         "feature", "epik", "pp", "guccounter", "guce_referrer", "guce_referrer_sig",
-        "_openstat", "yclid", "ymclid", "nr_email_referer", "ncid", "srsltid",
+        "_openstat", "ymclid", "nr_email_referer", "ncid", "srsltid",
         "ved", "ei", "opi", "sca_esv", "sxsrf", "uact", "oq", "gs_lcrp",
         "cvid", "form", "pc", "sc", "sp", "qs", "ghc", "trk", "trkcampaign"
     )
@@ -52,8 +55,7 @@ object UrlSanitizer {
         }.getOrNull()
     }
 
-    fun enforceHttpsIfNeeded(url: String, httpsOnly: Boolean): String {
-        if (!httpsOnly) return url
+    fun enforceHttps(url: String): String {
         if (url.startsWith("http://", ignoreCase = true)) {
             if (isOnionUrl(url) || isLocalHost(url)) {
                 return url
@@ -110,11 +112,7 @@ object UrlSanitizer {
         }
     }
 
-    fun resolveOmniboxInput(
-        rawInput: String,
-        settings: PrivacySettings,
-        isTorMode: Boolean
-    ): String {
+    fun resolveOmniboxInput(rawInput: String): String {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty() || trimmed.equals(HOME_URL, ignoreCase = true)) {
             return HOME_URL
@@ -125,7 +123,6 @@ object UrlSanitizer {
                 trimmed.startsWith("https://", ignoreCase = true) -> trimmed
 
             !trimmed.contains(" ") && trimmed.contains(".onion", ignoreCase = true) -> {
-                // DuckDuckGo official onion supports HTTPS; generic onions default to HTTP inside Tor E2EE
                 if (trimmed.contains("duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion", ignoreCase = true)) {
                     "https://$trimmed"
                 } else {
@@ -142,34 +139,15 @@ object UrlSanitizer {
                 scheme + trimmed
             }
 
-            else -> buildSearchUrl(trimmed, settings, isTorMode)
+            else -> buildDuckDuckGoOnionSearchUrl(trimmed)
         }
 
-        val upgraded = enforceHttpsIfNeeded(candidateUrl, settings.httpsOnly)
-        return if (settings.urlSanitizer) sanitizeUrl(upgraded).cleanUrl else upgraded
+        val upgraded = enforceHttps(candidateUrl)
+        return sanitizeUrl(upgraded).cleanUrl
     }
 
-    fun buildSearchUrl(
-        query: String,
-        settings: PrivacySettings,
-        isTorMode: Boolean
-    ): String {
+    fun buildDuckDuckGoOnionSearchUrl(query: String): String {
         val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
-        return when (settings.searchEngine) {
-            SearchEngine.DUCKDUCKGO -> {
-                if (isTorMode && settings.preferOnionDuckDuckGo) {
-                    "${DUCKDUCKGO_ONION_BASE}?q=$encoded"
-                } else {
-                    "${DUCKDUCKGO_CLEARNET_BASE}?q=$encoded"
-                }
-            }
-            SearchEngine.STARTPAGE -> "https://www.startpage.com/sp/search?query=$encoded"
-            SearchEngine.BRAVE -> "https://search.brave.com/search?q=$encoded"
-            SearchEngine.CUSTOM_SEARXNG -> {
-                val base = settings.customSearxUrl.trim().trimEnd('/')
-                val safeBase = if (base.startsWith("http://") || base.startsWith("https://")) base else "https://$base"
-                "$safeBase/search?q=$encoded"
-            }
-        }
+        return "${DUCKDUCKGO_ONION_BASE}?q=$encoded"
     }
 }

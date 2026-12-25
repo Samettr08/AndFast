@@ -3,10 +3,13 @@ package com.andfast.browser.core.privacy
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.net.Uri
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -14,9 +17,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.andfast.browser.core.model.CookiePolicy
-import com.andfast.browser.core.model.NetworkMode
-import com.andfast.browser.core.model.PrivacySettings
 import java.io.ByteArrayInputStream
 
 data class WebViewCallbacks(
@@ -27,16 +27,23 @@ data class WebViewCallbacks(
     val onTrackerBlocked: (hostOrUrl: String) -> Unit,
     val onUrlCleaned: (removedParams: List<String>) -> Unit,
     val onDownloadRequested: (url: String, filename: String) -> Unit,
-    val onErrorPage: (description: String, failingUrl: String) -> Unit
+    val onErrorPage: (description: String, failingUrl: String) -> Unit,
+    val onKillSwitchBlocked: () -> Unit
 )
 
+/**
+ * Permanently hardened WebView factory.
+ * - Zero cookies, zero DOM storage, zero history, zero telemetry
+ * - Mandatory Ad/Tracker blocking, HTTPS-Only clearnet, URL sanitization, Fingerprint & WebRTC shield
+ * - Strict Kill-Switch enforcement: refuses every navigation and request if Tor is disconnected
+ */
 object AndFastWebViewFactory {
 
     @SuppressLint("SetJavaScriptEnabled")
     fun createWebView(
         context: Context,
-        settingsProvider: () -> PrivacySettings,
-        isTunnelReadyProvider: () -> Boolean,
+        isJavascriptEnabledProvider: () -> Boolean,
+        isTorHealthyProvider: () -> Boolean,
         blocklistEngine: BlocklistEngine,
         callbacks: WebViewCallbacks
     ): WebView {
@@ -47,14 +54,17 @@ object AndFastWebViewFactory {
             )
         }
 
-        applyHardenedSettings(webView, settingsProvider(), isDesktop = false)
+        applyHardenedSettings(
+            webView = webView,
+            javascriptEnabled = isJavascriptEnabledProvider(),
+            isDesktop = false
+        )
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            val s = settingsProvider()
             val script = FingerprintShield.buildShieldScript(
-                fingerprintProtection = s.fingerprintShield,
-                webrtcBlock = s.webrtcBlock,
-                blockBeacon = s.adTrackerBlocker
+                fingerprintProtection = true,
+                webrtcBlock = true,
+                blockBeacon = true
             )
             if (script.isNotEmpty()) {
                 WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
@@ -73,9 +83,8 @@ object AndFastWebViewFactory {
 
             override fun onGeolocationPermissionsShowPrompt(
                 origin: String?,
-                callback: android.webkit.GeolocationPermissions.Callback?
+                callback: GeolocationPermissions.Callback?
             ) {
-                // Always deny geolocation silently
                 callback?.invoke(origin, false, false)
             }
         }
@@ -88,35 +97,30 @@ object AndFastWebViewFactory {
             ): Boolean {
                 val uri = request?.url ?: return false
                 val rawUrl = uri.toString()
-                val s = settingsProvider()
 
-                if (rawUrl == "about:blank") return false
+                if (rawUrl == UrlSanitizer.HOME_URL) return false
 
-                // Block non-http(s) external intent schemes (intent://, tel:, mailto:, market:)
+                // Block non-HTTP(S) intent escapes (tel:, intent:, mailto:, market:)
                 val scheme = uri.scheme?.lowercase()
                 if (scheme != "http" && scheme != "https") {
                     return true
                 }
 
-                // Fail-closed: refuse network navigation if Tor is selected and not connected yet
-                if (s.networkMode == NetworkMode.TOR && !isTunnelReadyProvider()) {
+                // Kill-Switch Gate: refuse navigation if Tor circuit is not active & healthy
+                if (!isTorHealthyProvider()) {
+                    view?.stopLoading()
+                    callbacks.onKillSwitchBlocked()
                     return true
                 }
 
-                // Upgrade http -> https if HTTPS-Only (never touches .onion or localhost)
-                val upgraded = UrlSanitizer.enforceHttpsIfNeeded(rawUrl, s.httpsOnly)
-                val cleaned = if (s.urlSanitizer) {
-                    val res = UrlSanitizer.sanitizeUrl(upgraded)
-                    if (res.removedParams.isNotEmpty()) {
-                        callbacks.onUrlCleaned(res.removedParams)
-                    }
-                    res.cleanUrl
-                } else {
-                    upgraded
+                val upgraded = UrlSanitizer.enforceHttps(rawUrl)
+                val sanitized = UrlSanitizer.sanitizeUrl(upgraded)
+                if (sanitized.removedParams.isNotEmpty()) {
+                    callbacks.onUrlCleaned(sanitized.removedParams)
                 }
 
-                if (cleaned != rawUrl) {
-                    view?.loadUrl(cleaned)
+                if (sanitized.cleanUrl != rawUrl) {
+                    view?.loadUrl(sanitized.cleanUrl)
                     return true
                 }
                 return false
@@ -132,39 +136,40 @@ object AndFastWebViewFactory {
                     return null
                 }
 
-                val s = settingsProvider()
-
-                // Fail-closed Tor protection: block subresources/requests if Tor isn't ready
-                if (s.networkMode == NetworkMode.TOR && !isTunnelReadyProvider()) {
+                // Kill-Switch Gate: refuse EVERY subresource if Tor is disconnected
+                if (!isTorHealthyProvider()) {
+                    callbacks.onKillSwitchBlocked()
                     return emptyBlockedResponse()
                 }
 
-                // Enforce HTTPS-Only for clearnet subresources too
-                if (s.httpsOnly && url.startsWith("http://", ignoreCase = true) &&
+                // Enforce HTTPS-Only on clearnet subresources
+                if (url.startsWith("http://", ignoreCase = true) &&
                     !UrlSanitizer.isOnionUrl(url) && !UrlSanitizer.isLocalHost(url)
                 ) {
                     return emptyBlockedResponse()
                 }
 
-                if (s.adTrackerBlocker) {
-                    val pageHost = runCatching { req.requestHeaders["Referer"] }
-                        .getOrNull()?.let { UrlSanitizer.extractHost(it) }
-                    if (blocklistEngine.isBlockedUrl(url, pageHost)) {
-                        val blockedHost = UrlSanitizer.extractHost(url) ?: url
-                        callbacks.onTrackerBlocked(blockedHost)
-                        return emptyBlockedResponse()
-                    }
+                val pageHost = runCatching { req.requestHeaders["Referer"] }
+                    .getOrNull()?.let { UrlSanitizer.extractHost(it) }
+                if (blocklistEngine.isBlockedUrl(url, pageHost)) {
+                    val blockedHost = UrlSanitizer.extractHost(url) ?: url
+                    callbacks.onTrackerBlocked(blockedHost)
+                    return emptyBlockedResponse()
                 }
                 return null
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 val currentUrl = url ?: return
-                val s = settingsProvider()
+                if (!isTorHealthyProvider() && currentUrl != UrlSanitizer.HOME_URL) {
+                    view?.stopLoading()
+                    callbacks.onKillSwitchBlocked()
+                    return
+                }
                 val shieldJs = FingerprintShield.buildShieldScript(
-                    fingerprintProtection = s.fingerprintShield,
-                    webrtcBlock = s.webrtcBlock,
-                    blockBeacon = s.adTrackerBlocker
+                    fingerprintProtection = true,
+                    webrtcBlock = true,
+                    blockBeacon = true
                 )
                 if (shieldJs.isNotEmpty() && view != null) {
                     view.evaluateJavascript(shieldJs, null)
@@ -177,11 +182,10 @@ object AndFastWebViewFactory {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 val currentUrl = url ?: return
-                val s = settingsProvider()
                 val shieldJs = FingerprintShield.buildShieldScript(
-                    fingerprintProtection = s.fingerprintShield,
-                    webrtcBlock = s.webrtcBlock,
-                    blockBeacon = s.adTrackerBlocker
+                    fingerprintProtection = true,
+                    webrtcBlock = true,
+                    blockBeacon = true
                 )
                 if (shieldJs.isNotEmpty() && view != null) {
                     view.evaluateJavascript(shieldJs, null)
@@ -195,19 +199,23 @@ object AndFastWebViewFactory {
             override fun onReceivedError(
                 view: WebView?,
                 request: WebResourceRequest?,
-                error: android.webkit.WebResourceError?
+                error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    callbacks.onErrorPage(
-                        error?.description?.toString() ?: "Bağlantı kurulamadı",
-                        request.url?.toString().orEmpty()
-                    )
+                    if (!isTorHealthyProvider()) {
+                        callbacks.onKillSwitchBlocked()
+                    } else {
+                        callbacks.onErrorPage(
+                            error?.description?.toString() ?: "Bağlantı kurulamadı",
+                            request.url?.toString().orEmpty()
+                        )
+                    }
                 }
             }
         }
 
         webView.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
-            val guessName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
+            val guessName = URLUtil.guessFileName(url, contentDisposition, mimeType)
             callbacks.onDownloadRequested(url, guessName)
         }
 
@@ -215,12 +223,12 @@ object AndFastWebViewFactory {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun applyHardenedSettings(webView: WebView, settings: PrivacySettings, isDesktop: Boolean) {
+    fun applyHardenedSettings(webView: WebView, javascriptEnabled: Boolean, isDesktop: Boolean) {
         val ws = webView.settings
-        ws.javaScriptEnabled = settings.javascriptEnabled
+        ws.javaScriptEnabled = javascriptEnabled
         ws.javaScriptCanOpenWindowsAutomatically = false
         ws.setSupportMultipleWindows(false)
-        ws.domStorageEnabled = settings.cookiePolicy == CookiePolicy.SESSION_RAM_ONLY
+        ws.domStorageEnabled = false
         @Suppress("DEPRECATION")
         ws.databaseEnabled = false
         ws.cacheMode = WebSettings.LOAD_NO_CACHE
@@ -233,8 +241,8 @@ object AndFastWebViewFactory {
         @Suppress("DEPRECATION")
         ws.saveFormData = false
         ws.setGeolocationEnabled(false)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            ws.safeBrowsingEnabled = false // Prevent Google Safe Browsing URL telemetry leaks
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ws.safeBrowsingEnabled = false
         }
         ws.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         ws.builtInZoomControls = true
@@ -248,9 +256,9 @@ object AndFastWebViewFactory {
             FingerprintShield.GENERIC_MOBILE_USER_AGENT
         }
 
+        // Zero cookies permanently
         val cm = CookieManager.getInstance()
-        val acceptCookies = settings.cookiePolicy == CookiePolicy.SESSION_RAM_ONLY
-        cm.setAcceptCookie(acceptCookies)
+        cm.setAcceptCookie(false)
         cm.setAcceptThirdPartyCookies(webView, false)
     }
 

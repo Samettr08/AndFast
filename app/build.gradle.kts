@@ -12,8 +12,8 @@ android {
         applicationId = "com.andfast.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -110,9 +110,8 @@ dependencies {
     // Embedded Tor daemon (native libtor.so + TorService + jtorctl)
     implementation("info.guardianproject:tor-android:0.4.8.22")
 
-    // DNS-over-HTTPS + local privacy relay
+    // Proxied file downloads over Tor HTTPTunnelPort
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")

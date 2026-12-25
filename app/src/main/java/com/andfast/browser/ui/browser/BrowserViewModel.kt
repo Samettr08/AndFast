@@ -10,12 +10,8 @@ import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.andfast.browser.core.model.AppIconAlias
-import com.andfast.browser.core.model.CookiePolicy
-import com.andfast.browser.core.model.NetworkMode
 import com.andfast.browser.core.model.PrivacySettings
 import com.andfast.browser.core.model.SettingsRepository
-import com.andfast.browser.core.network.LocalPrivacyProxy
 import com.andfast.browser.core.network.TorManager
 import com.andfast.browser.core.network.TorState
 import com.andfast.browser.core.network.WebViewProxyBridge
@@ -32,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -52,6 +49,7 @@ data class BrowserTab(
     val blockedHosts: List<String> = emptyList(),
     val cleanedParamsCount: Int = 0,
     val isDesktopMode: Boolean = false,
+    val isJavascriptEnabled: Boolean = true,
     val errorMessage: String? = null,
     val queuedUrl: String? = null,
     val webView: WebView? = null
@@ -64,13 +62,14 @@ data class PendingDownload(
 
 data class BrowserUiState(
     val settings: PrivacySettings = PrivacySettings(),
-    val torState: TorState = TorState.Disconnected,
-    val isTunnelReady: Boolean = false,
+    val torState: TorState = TorState.Connecting(0, 1, "Tor çekirdeği hazırlanıyor..."),
+    val isTorHealthy: Boolean = false,
     val tabs: List<BrowserTab> = listOf(BrowserTab()),
     val activeTabId: String = "",
     val isLocked: Boolean = false,
     val isPinSet: Boolean = false,
     val showShieldSheet: Boolean = false,
+    val showTorController: Boolean = false,
     val showTabsSheet: Boolean = false,
     val showSettings: Boolean = false,
     val showMenuSheet: Boolean = false,
@@ -93,7 +92,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val settingsRepo = SettingsRepository(appContext)
     private val blocklistEngine = BlocklistEngine.fromContext(appContext)
     private val torManager = TorManager(appContext)
-    private val localPrivacyProxy = LocalPrivacyProxy(blocklistEngine)
 
     private val initialSettings = settingsRepo.loadSettings()
     private val initialTab = BrowserTab()
@@ -110,12 +108,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
 
-    // Activity context used exclusively for creating WebViews attached to Window theme cleanly
     private var webViewContext: Context = appContext
+    @Volatile
+    private var activeDownloadCall: Call? = null
 
     init {
+        WebViewProxyBridge.applyFailClosedLock(mainExecutor)
         observeTor()
-        applyNetworkMode(initialSettings)
+        torManager.startTor()
     }
 
     fun attachUiContext(context: Context) {
@@ -126,63 +126,52 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             torManager.state.collect { torState ->
                 _uiState.update { it.copy(torState = torState) }
-                val s = _uiState.value.settings
-                if (s.networkMode == NetworkMode.TOR) {
-                    when (torState) {
-                        is TorState.Connected -> {
-                            WebViewProxyBridge.applyHttpProxy(torState.httpTunnelPort, mainExecutor) {
-                                _uiState.update { it.copy(isTunnelReady = true) }
-                                flushQueuedNavigations()
-                            }
+                when (torState) {
+                    is TorState.Connected -> {
+                        WebViewProxyBridge.applyHttpProxy(torState.httpTunnelPort, mainExecutor) {
+                            _uiState.update { it.copy(isTorHealthy = true) }
+                            flushQueuedNavigations()
                         }
-                        else -> {
-                            _uiState.update { it.copy(isTunnelReady = false) }
-                            WebViewProxyBridge.applyFailClosedLock(mainExecutor)
-                        }
+                    }
+                    is TorState.Connecting -> {
+                        _uiState.update { it.copy(isTorHealthy = false) }
+                        WebViewProxyBridge.applyFailClosedLock(mainExecutor)
+                    }
+                    is TorState.KillSwitchLocked -> {
+                        engageKillSwitchEverywhere()
                     }
                 }
             }
         }
         viewModelScope.launch {
-            torManager.circuitRefreshMessage.collect { msg ->
+            torManager.controllerBanner.collect { msg ->
                 if (msg != null) {
                     showToast(msg)
-                    torManager.clearRefreshMessage()
+                    torManager.clearBanner()
                 }
             }
         }
     }
 
-    private fun applyNetworkMode(settings: PrivacySettings) {
-        when (settings.networkMode) {
-            NetworkMode.TOR -> {
-                localPrivacyProxy.stop()
-                _uiState.update { it.copy(isTunnelReady = false) }
-                WebViewProxyBridge.applyFailClosedLock(mainExecutor)
-                torManager.startTor()
-            }
-            NetworkMode.FAST_DOH, NetworkMode.CUSTOM_PROXY -> {
-                torManager.stopTor()
-                localPrivacyProxy.configure(
-                    mode = settings.networkMode,
-                    dohProvider = settings.dohProvider,
-                    httpsOnly = settings.httpsOnly,
-                    adBlockEnabled = settings.adTrackerBlocker,
-                    customHost = settings.customProxyHost,
-                    customPort = settings.customProxyPort
-                )
-                val port = localPrivacyProxy.start()
-                WebViewProxyBridge.applyHttpProxy(port, mainExecutor) {
-                    _uiState.update { it.copy(isTunnelReady = true) }
-                    flushQueuedNavigations()
-                }
-            }
+    private fun engageKillSwitchEverywhere() {
+        _uiState.update {
+            it.copy(
+                isTorHealthy = false,
+                pendingDownload = null,
+                isDownloading = false
+            )
+        }
+        WebViewProxyBridge.applyFailClosedLock(mainExecutor)
+        activeDownloadCall?.cancel()
+        activeDownloadCall = null
+        _uiState.value.tabs.forEach { tab ->
+            tab.webView?.stopLoading()
         }
     }
 
     private fun flushQueuedNavigations() {
         val current = _uiState.value
-        if (!current.isTunnelReady) return
+        if (!current.isTorHealthy) return
         current.tabs.forEach { tab ->
             val queued = tab.queuedUrl
             if (!queued.isNullOrBlank()) {
@@ -195,24 +184,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun navigate(rawInput: String) {
         val state = _uiState.value
         val tab = state.activeTab
-        val isTor = state.settings.networkMode == NetworkMode.TOR
-        val resolved = UrlSanitizer.resolveOmniboxInput(rawInput, state.settings, isTor)
+        val resolved = UrlSanitizer.resolveOmniboxInput(rawInput)
 
         if (resolved == UrlSanitizer.HOME_URL) {
             goHome()
             return
         }
 
-        if (state.settings.networkMode == NetworkMode.TOR && !state.isTunnelReady) {
+        if (!state.isTorHealthy || state.torState !is TorState.Connected) {
             updateTab(tab.id) {
                 it.copy(
                     queuedUrl = resolved,
                     url = resolved,
-                    title = "Tor Bağlantısı Bekleniyor...",
+                    title = "Tor Devresi Bekleniyor...",
                     errorMessage = null
                 )
             }
-            showToast("Tor tüneli hazır olduğunda sayfa açılacak (sıfır sızıntı)")
             return
         }
 
@@ -237,17 +224,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun createAndAttachWebView(tabId: String): WebView {
         val wv = AndFastWebViewFactory.createWebView(
             context = webViewContext,
-            settingsProvider = { _uiState.value.settings },
-            isTunnelReadyProvider = { _uiState.value.isTunnelReady },
+            isJavascriptEnabledProvider = {
+                _uiState.value.tabs.firstOrNull { it.id == tabId }?.isJavascriptEnabled ?: true
+            },
+            isTorHealthyProvider = {
+                _uiState.value.isTorHealthy && _uiState.value.torState is TorState.Connected
+            },
             blocklistEngine = blocklistEngine,
             callbacks = WebViewCallbacks(
                 onPageStarted = { startedUrl ->
                     updateTab(tabId) {
-                        it.copy(
-                            url = startedUrl,
-                            isLoading = true,
-                            errorMessage = null
-                        )
+                        it.copy(url = startedUrl, isLoading = true, errorMessage = null)
                     }
                 },
                 onPageFinished = { finishedUrl, title ->
@@ -307,7 +294,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                 },
                 onDownloadRequested = { url, filename ->
-                    _uiState.update { it.copy(pendingDownload = PendingDownload(url, filename)) }
+                    if (_uiState.value.isTorHealthy) {
+                        _uiState.update { it.copy(pendingDownload = PendingDownload(url, filename)) }
+                    }
                 },
                 onErrorPage = { desc, failingUrl ->
                     updateTab(tabId) {
@@ -316,6 +305,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             progress = 0,
                             errorMessage = "$desc\n($failingUrl)"
                         )
+                    }
+                },
+                onKillSwitchBlocked = {
+                    // Ensure WebView stops immediately without leaking clearnet traffic
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        _uiState.value.tabs.firstOrNull { it.id == tabId }?.webView?.stopLoading()
                     }
                 }
             )
@@ -344,8 +339,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun reload() {
         val tab = _uiState.value.activeTab
         if (tab.url == UrlSanitizer.HOME_URL) return
-        if (_uiState.value.settings.networkMode == NetworkMode.TOR && !_uiState.value.isTunnelReady) {
-            showToast("Tor tüneli kuruluyor, bekleyin...")
+        if (!_uiState.value.isTorHealthy) {
+            showToast("Kill-Switch aktif: Tor devresi kuruluyor...")
             return
         }
         updateTab(tab.id) { it.copy(errorMessage = null) }
@@ -399,21 +394,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (remaining.isEmpty()) {
             val fresh = BrowserTab()
             _uiState.update {
-                it.copy(
-                    tabs = listOf(fresh),
-                    activeTabId = fresh.id,
-                    showTabsSheet = false
-                )
+                it.copy(tabs = listOf(fresh), activeTabId = fresh.id, showTabsSheet = false)
             }
         } else {
             val nextActive = if (_uiState.value.activeTabId == tabId) remaining.last().id else _uiState.value.activeTabId
-            _uiState.update {
-                it.copy(tabs = remaining, activeTabId = nextActive)
-            }
+            _uiState.update { it.copy(tabs = remaining, activeTabId = nextActive) }
         }
     }
 
     fun panicWipe(rotateTorCircuit: Boolean = true) {
+        activeDownloadCall?.cancel()
+        activeDownloadCall = null
+
         val oldWebViews = _uiState.value.tabs.mapNotNull { it.webView }
         ZeroTraceWiper.wipeAllTraces(appContext, oldWebViews)
         oldWebViews.forEach { runCatching { it.destroy() } }
@@ -425,32 +417,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 activeTabId = freshTab.id,
                 showTabsSheet = false,
                 showShieldSheet = false,
+                showTorController = false,
                 showMenuSheet = false,
                 showFindInPage = false,
                 findQuery = "",
                 pendingDownload = null,
+                isDownloading = false,
                 totalBlockedSession = 0,
                 totalUrlsCleanedSession = 0
             )
         }
 
-        if (rotateTorCircuit && _uiState.value.settings.networkMode == NetworkMode.TOR) {
+        if (rotateTorCircuit) {
             torManager.requestNewIdentity()
         }
-        showToast("PANİK İMHA: Tüm izler, çerezler ve sekmeler yok edildi!")
-    }
-
-    fun switchNetworkMode(mode: NetworkMode) {
-        val updated = _uiState.value.settings.copy(networkMode = mode)
-        updateSettings(updated)
+        showToast("PANİK İMHA: Tüm izler ve sekmeler yok edildi")
     }
 
     fun requestNewTorIdentity() {
-        if (_uiState.value.settings.networkMode != NetworkMode.TOR) {
-            showToast("Yeni kimlik için önce Tor modunu etkinleştirin")
-            return
-        }
         torManager.requestNewIdentity()
+    }
+
+    fun reconnectTor() {
+        torManager.triggerReconnectNow("Tor devresi yeniden kuruluyor...")
+    }
+
+    fun toggleTabJavascript() {
+        val tab = _uiState.value.activeTab
+        val nextJs = !tab.isJavascriptEnabled
+        updateTab(tab.id) { it.copy(isJavascriptEnabled = nextJs) }
+        tab.webView?.let { wv ->
+            AndFastWebViewFactory.applyHardenedSettings(wv, nextJs, tab.isDesktopMode)
+            if (tab.url != UrlSanitizer.HOME_URL) {
+                wv.reload()
+            }
+        }
+        showToast(if (nextJs) "Bu sekme için JavaScript açıldı" else "Bu sekme için JavaScript kapatıldı")
     }
 
     fun toggleDesktopMode() {
@@ -458,7 +460,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val nextDesktop = !tab.isDesktopMode
         updateTab(tab.id) { it.copy(isDesktopMode = nextDesktop) }
         tab.webView?.let { wv ->
-            AndFastWebViewFactory.applyHardenedSettings(wv, _uiState.value.settings, nextDesktop)
+            AndFastWebViewFactory.applyHardenedSettings(wv, tab.isJavascriptEnabled, nextDesktop)
             if (tab.url != UrlSanitizer.HOME_URL) {
                 wv.reload()
             }
@@ -471,34 +473,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         settingsRepo.saveSettings(newSettings)
         _uiState.update { it.copy(settings = newSettings) }
 
-        val networkChanged = old.networkMode != newSettings.networkMode ||
-            old.dohProvider != newSettings.dohProvider ||
-            old.customProxyHost != newSettings.customProxyHost ||
-            old.customProxyPort != newSettings.customProxyPort ||
-            old.httpsOnly != newSettings.httpsOnly ||
-            old.adTrackerBlocker != newSettings.adTrackerBlocker
-
-        if (networkChanged) {
-            applyNetworkMode(newSettings)
-        }
-
         if (old.appIconAlias != newSettings.appIconAlias) {
             SecurityManager.switchAppIcon(appContext, newSettings.appIconAlias)
             showToast("Başlatıcı simgesi güncellendi: ${newSettings.appIconAlias.labelTr}")
-        }
-
-        // Re-apply hardened WebView settings across open tabs
-        _uiState.value.tabs.forEach { tab ->
-            tab.webView?.let { wv ->
-                AndFastWebViewFactory.applyHardenedSettings(wv, newSettings, tab.isDesktopMode)
-                if (old.javascriptEnabled != newSettings.javascriptEnabled ||
-                    old.cookiePolicy != newSettings.cookiePolicy
-                ) {
-                    if (newSettings.cookiePolicy == CookiePolicy.BLOCK_ALL) {
-                        ZeroTraceWiper.wipeAllTraces(appContext)
-                    }
-                }
-            }
         }
     }
 
@@ -511,11 +488,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun updateFindQuery(query: String) {
         _uiState.update { it.copy(findQuery = query) }
         val wv = _uiState.value.activeTab.webView ?: return
-        if (query.isEmpty()) {
-            wv.clearMatches()
-        } else {
-            wv.findAllAsync(query)
-        }
+        if (query.isEmpty()) wv.clearMatches() else wv.findAllAsync(query)
     }
 
     fun findNext(forward: Boolean) {
@@ -523,14 +496,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleFindInPage(show: Boolean) {
-        if (!show) {
-            _uiState.value.activeTab.webView?.clearMatches()
+        if (!show) _uiState.value.activeTab.webView?.clearMatches()
+        _uiState.update {
+            it.copy(
+                showFindInPage = show,
+                findQuery = if (show) it.findQuery else "",
+                showMenuSheet = false
+            )
         }
-        _uiState.update { it.copy(showFindInPage = show, findQuery = if (show) it.findQuery else "", showMenuSheet = false) }
     }
 
     fun setShieldSheetVisible(visible: Boolean) {
         _uiState.update { it.copy(showShieldSheet = visible) }
+    }
+
+    fun setTorControllerVisible(visible: Boolean) {
+        _uiState.update { it.copy(showTorController = visible) }
     }
 
     fun setTabsSheetVisible(visible: Boolean) {
@@ -549,53 +530,47 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(pendingDownload = null) }
     }
 
-    fun downloadPendingSafelyViaTunnel() {
+    fun downloadPendingSafelyViaTor() {
         val dl = _uiState.value.pendingDownload ?: return
         _uiState.update { it.copy(pendingDownload = null, isDownloading = true) }
 
+        val tState = _uiState.value.torState
+        if (tState !is TorState.Connected || !_uiState.value.isTorHealthy) {
+            _uiState.update { it.copy(isDownloading = false) }
+            showToast("Kill-Switch aktif: Tor bağlantısı olmadan indirme yapılamaz")
+            return
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
-            val s = _uiState.value.settings
-            val proxy = when (s.networkMode) {
-                NetworkMode.TOR -> {
-                    val tState = _uiState.value.torState
-                    if (tState is TorState.Connected) {
-                        Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", tState.httpTunnelPort))
-                    } else null
-                }
-                else -> {
-                    val p = localPrivacyProxy.port
-                    if (p > 0) Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", p)) else null
-                }
-            }
-
-            if (proxy == null) {
-                _uiState.update { it.copy(isDownloading = false) }
-                showToast("Tünel hazır olmadığı için indirme iptal edildi (IP koruması)")
-                return@launch
-            }
-
+            val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", tState.httpTunnelPort))
             val result = runCatching {
                 val client = OkHttpClient.Builder()
                     .proxy(proxy)
-                    .connectTimeout(25, TimeUnit.SECONDS)
+                    .connectTimeout(30, TimeUnit.SECONDS)
                     .readTimeout(60, TimeUnit.SECONDS)
                     .build()
                 val req = Request.Builder()
                     .url(dl.url)
                     .header("User-Agent", FingerprintShield.GENERIC_MOBILE_USER_AGENT)
                     .build()
-                client.newCall(req).execute().use { resp ->
+                val call = client.newCall(req)
+                activeDownloadCall = call
+                call.execute().use { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
                     val body = resp.body ?: error("Boş yanıt")
-                    saveBytesToDownloads(dl.filename, resp.header("Content-Type") ?: "application/octet-stream", body.byteStream())
+                    saveBytesToDownloads(
+                        dl.filename,
+                        resp.header("Content-Type") ?: "application/octet-stream",
+                        body.byteStream()
+                    )
                 }
             }
-
+            activeDownloadCall = null
             _uiState.update { it.copy(isDownloading = false) }
             result.onSuccess {
-                showToast("Tünel üzerinden güvenle indirildi: ${dl.filename}")
+                showToast("Tor tünelinden güvenle indirildi: ${dl.filename}")
             }.onFailure { err ->
-                showToast("İndirme başarısız: ${err.message}")
+                showToast("İndirme durduruldu: ${err.message}")
             }
         }
     }
@@ -611,9 +586,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val resolver = appContext.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: error("Downloads klasörüne yazılamadı")
-            resolver.openOutputStream(uri)?.use { out ->
-                input.copyTo(out)
-            }
+            resolver.openOutputStream(uri)?.use { out -> input.copyTo(out) }
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
@@ -641,9 +614,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun verifyAndUnlockPin(pin: String): Boolean {
         val ok = SecurityManager.verifyPin(settingsRepo, pin)
-        if (ok) {
-            _uiState.update { it.copy(isLocked = false) }
-        }
+        if (ok) _uiState.update { it.copy(isLocked = false) }
         return ok
     }
 
@@ -666,11 +637,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onAppExit() {
-        if (_uiState.value.settings.autoWipeOnExit) {
-            val wvs = _uiState.value.tabs.mapNotNull { it.webView }
-            ZeroTraceWiper.wipeAllTraces(appContext, wvs)
-        }
-        localPrivacyProxy.stop()
+        val wvs = _uiState.value.tabs.mapNotNull { it.webView }
+        ZeroTraceWiper.wipeAllTraces(appContext, wvs)
+        activeDownloadCall?.cancel()
         torManager.stopTor()
     }
 

@@ -1,7 +1,6 @@
 package com.andfast.browser.ui.screens
 
 import android.view.ViewGroup
-import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,10 +28,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
@@ -43,7 +40,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -63,14 +59,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.andfast.browser.core.model.NetworkMode
 import com.andfast.browser.core.network.TorState
 import com.andfast.browser.core.privacy.UrlSanitizer
 import com.andfast.browser.ui.browser.BrowserTab
@@ -78,6 +72,10 @@ import com.andfast.browser.ui.browser.BrowserUiState
 import com.andfast.browser.ui.components.NeoBadge
 import com.andfast.browser.ui.components.NeoButton
 import com.andfast.browser.ui.components.NeoCard
+import com.andfast.browser.ui.components.NeoOnionNodesIcon
+import com.andfast.browser.ui.components.NeoPanicIcon
+import com.andfast.browser.ui.components.NeoShieldIcon
+import com.andfast.browser.ui.components.RabbitMascotBadge
 import com.andfast.browser.ui.theme.NeoTheme
 
 @Composable
@@ -89,12 +87,12 @@ fun BrowserScreen(
     onReload: () -> Unit,
     onGoHome: () -> Unit,
     onOpenShield: () -> Unit,
+    onOpenTorController: () -> Unit,
     onOpenTabs: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenMenu: () -> Unit,
     onDismissMenu: () -> Unit,
     onPanicWipe: () -> Unit,
-    onSwitchNetworkMode: (NetworkMode) -> Unit,
     onNewTorIdentity: () -> Unit,
     onToggleDesktopMode: () -> Unit,
     onToggleFindInPage: (Boolean) -> Unit,
@@ -124,7 +122,7 @@ fun BrowserScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // 1. TOP BRAVE-STYLE NEOBRUTALIST TOOLBAR
+        // 1. TOP BRAVE-STYLE NEOBRUTALIST TOOLBAR (Zero Unicode Emojis)
         TopBrowserBar(
             omniboxText = omniboxText,
             onOmniboxTextChange = { omniboxText = it },
@@ -140,14 +138,13 @@ fun BrowserScreen(
                 onNavigate(omniboxText)
             },
             activeTab = activeTab,
-            state = state,
+            torState = state.torState,
             onOpenShield = onOpenShield,
-            onOpenNetworkSelector = onOpenShield,
+            onOpenTorController = onOpenTorController,
             onPanicWipe = onPanicWipe,
             onOpenMenu = onOpenMenu
         )
 
-        // Progress bar
         if (activeTab.isLoading && activeTab.progress in 1..99) {
             LinearProgressIndicator(
                 progress = { activeTab.progress / 100f },
@@ -159,7 +156,6 @@ fun BrowserScreen(
             )
         }
 
-        // Find-in-Page Bar
         if (state.showFindInPage) {
             FindInPageBar(
                 query = state.findQuery,
@@ -170,7 +166,6 @@ fun BrowserScreen(
             )
         }
 
-        // Toast Banner
         if (!state.toastMessage.isNullOrBlank()) {
             LaunchedEffect(state.toastMessage) {
                 kotlinx.coroutines.delay(3200)
@@ -192,72 +187,54 @@ fun BrowserScreen(
             }
         }
 
-        // 2. MAIN CONTENT AREA (Home Dashboard OR Fail-Closed Tor Gate OR WebView)
+        // 2. MAIN VIEWPORT (Home Dashboard OR Live Tor WebView)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            val waitingForTor = state.settings.networkMode == NetworkMode.TOR &&
-                !state.isTunnelReady &&
-                activeTab.url != UrlSanitizer.HOME_URL
-
-            when {
-                activeTab.url == UrlSanitizer.HOME_URL -> {
-                    NewTabDashboard(
-                        state = state,
-                        onNavigate = onNavigate,
-                        onSwitchNetworkMode = onSwitchNetworkMode,
-                        onNewTorIdentity = onNewTorIdentity,
-                        onOpenSettings = onOpenSettings
-                    )
-                }
-
-                waitingForTor -> {
-                    TorBootstrappingGate(
-                        torState = state.torState,
-                        queuedUrl = activeTab.queuedUrl ?: activeTab.url,
-                        onSwitchToFastDoh = { onSwitchNetworkMode(NetworkMode.FAST_DOH) },
-                        onCancelToHome = onGoHome
-                    )
-                }
-
-                else -> {
-                    val wv = activeTab.webView
-                    if (wv != null) {
-                        key(activeTab.id) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = {
-                                    (wv.parent as? ViewGroup)?.removeView(wv)
-                                    wv
-                                }
-                            )
-                        }
-                    }
-
-                    if (!activeTab.errorMessage.isNullOrBlank()) {
-                        ErrorPageOverlay(
-                            message = activeTab.errorMessage,
-                            onRetry = onReload,
-                            onGoHome = onGoHome
+            if (activeTab.url == UrlSanitizer.HOME_URL) {
+                NewTabDashboard(
+                    state = state,
+                    onNavigate = onNavigate,
+                    onOpenTorController = onOpenTorController,
+                    onNewTorIdentity = onNewTorIdentity,
+                    onOpenSettings = onOpenSettings
+                )
+            } else {
+                val wv = activeTab.webView
+                if (wv != null) {
+                    key(activeTab.id) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = {
+                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                wv
+                            }
                         )
                     }
+                }
+
+                if (!activeTab.errorMessage.isNullOrBlank()) {
+                    ErrorPageOverlay(
+                        message = activeTab.errorMessage,
+                        onRetry = onReload,
+                        onGoHome = onGoHome
+                    )
                 }
             }
         }
 
-        // 3. BOTTOM BRAVE-STYLE QUICK NAVIGATION BAR
+        // 3. BOTTOM NAVIGATION BAR
         BottomBrowserBar(
             canGoBack = activeTab.canGoBack || activeTab.url != UrlSanitizer.HOME_URL,
             canGoForward = activeTab.canGoForward,
             tabCount = state.tabs.size,
-            isTorMode = state.settings.networkMode == NetworkMode.TOR,
             onGoBack = onGoBack,
             onGoForward = onGoForward,
             onGoHome = onGoHome,
             onReloadOrNewCircuit = {
-                if (activeTab.url == UrlSanitizer.HOME_URL && state.settings.networkMode == NetworkMode.TOR) {
+                if (activeTab.url == UrlSanitizer.HOME_URL) {
                     onNewTorIdentity()
                 } else {
                     onReload()
@@ -268,7 +245,6 @@ fun BrowserScreen(
         )
     }
 
-    // Overflow Menu Modal
     if (state.showMenuSheet) {
         BrowserOverflowDialog(
             state = state,
@@ -286,6 +262,10 @@ fun BrowserScreen(
                 onDismissMenu()
                 onShareCleanUrl()
             },
+            onOpenTorController = {
+                onDismissMenu()
+                onOpenTorController()
+            },
             onNewTorIdentity = {
                 onDismissMenu()
                 onNewTorIdentity()
@@ -295,20 +275,17 @@ fun BrowserScreen(
         )
     }
 
-    // Download Guard Modal (Never leaks IP via external DownloadManager)
     state.pendingDownload?.let { dl ->
         AlertDialog(
             onDismissRequest = onDismissDownload,
             containerColor = colors.surface,
             titleContentColor = colors.text,
             textContentColor = colors.text,
-            title = {
-                Text("Güvenli İndirme Koruması", style = NeoTheme.type.h3)
-            },
+            title = { Text("Tor Tüneli ile İndir", style = NeoTheme.type.h3) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "AndFast, IP adresinizi korumak için sistem indirme yöneticisini kullanmaz. Dosya aktif şifreli tünel (${state.settings.networkMode.labelTr}) üzerinden indirilsin mi?",
+                        "IP adresinizin sızmaması için sistem indirme yöneticisi kullanılmaz. Dosya Tor tünelinden geçirilsin mi?",
                         style = NeoTheme.type.body
                     )
                     Text(
@@ -324,7 +301,7 @@ fun BrowserScreen(
                     backgroundColor = colors.success,
                     contentColor = colors.onSecondary
                 ) {
-                    Text("Tünelden İndir", style = NeoTheme.type.label)
+                    Text("Tor ile İndir", style = NeoTheme.type.label)
                 }
             },
             dismissButton = {
@@ -348,9 +325,9 @@ private fun TopBrowserBar(
     onFocusChange: (Boolean) -> Unit,
     onSubmit: () -> Unit,
     activeTab: BrowserTab,
-    state: BrowserUiState,
+    torState: TorState,
     onOpenShield: () -> Unit,
-    onOpenNetworkSelector: () -> Unit,
+    onOpenTorController: () -> Unit,
     onPanicWipe: () -> Unit,
     onOpenMenu: () -> Unit
 ) {
@@ -367,34 +344,32 @@ private fun TopBrowserBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // AndFast Shield Button (Brave-style live counter)
-        val shieldBg = if (state.settings.adTrackerBlocker) colors.primary else colors.elevated
-        val shieldFg = if (state.settings.adTrackerBlocker) colors.onPrimary else colors.textMuted
+        // Custom 2D Shield Button
         Box(
             modifier = Modifier
                 .size(height = 42.dp, width = 46.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .background(shieldBg)
+                .background(colors.primary)
                 .border(2.dp, colors.border, RoundedCornerShape(4.dp))
                 .clickable(onClick = onOpenShield),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = Icons.Default.Shield,
-                    contentDescription = "AndFast Kalkanı",
-                    tint = shieldFg,
+                NeoShieldIcon(
+                    fillColor = colors.onPrimary,
+                    strokeColor = colors.onPrimary,
+                    boltColor = colors.primary,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
                     text = activeTab.blockedCount.toString(),
                     style = NeoTheme.type.monoBold.copy(fontSize = 10.sp),
-                    color = shieldFg
+                    color = colors.onPrimary
                 )
             }
         }
 
-        // Omnibox (Address + DuckDuckGo Search)
+        // Omnibox (DuckDuckGo .onion Exclusive)
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -427,11 +402,7 @@ private fun TopBrowserBar(
             Box(modifier = Modifier.weight(1f)) {
                 if (omniboxText.isEmpty()) {
                     Text(
-                        text = if (state.settings.networkMode == NetworkMode.TOR) {
-                            "Ara (DuckDuckGo .onion) veya URL..."
-                        } else {
-                            "Gizli arama veya URL girin..."
-                        },
+                        text = "DuckDuckGo .onion veya URL...",
                         style = NeoTheme.type.mono,
                         color = colors.textMuted,
                         maxLines = 1,
@@ -466,26 +437,21 @@ private fun TopBrowserBar(
             }
         }
 
-        // Network Pill (TOR % / DoH / PROXY)
-        val (pillText, pillBg, pillFg) = when (state.settings.networkMode) {
-            NetworkMode.TOR -> when (val ts = state.torState) {
-                is TorState.Connected -> Triple("TOR", colors.success, colors.onSecondary)
-                is TorState.Bootstrapping -> Triple("${ts.progress}%", colors.primary, colors.onPrimary)
-                is TorState.Error -> Triple("ERR", colors.danger, colors.onSecondary)
-                TorState.Disconnected -> Triple("TOR", colors.elevated, colors.textMuted)
-            }
-            NetworkMode.FAST_DOH -> Triple("DoH", colors.secondary, colors.onSecondary)
-            NetworkMode.CUSTOM_PROXY -> Triple("PRX", colors.warning, colors.onPrimary)
+        // Tor Controller Pill
+        val (pillText, pillBg, pillFg) = when (torState) {
+            is TorState.Connected -> Triple("TOR", colors.success, colors.onSecondary)
+            is TorState.Connecting -> Triple("%${torState.progress}", colors.primary, colors.onPrimary)
+            is TorState.KillSwitchLocked -> Triple("KİLİT", colors.danger, colors.onSecondary)
         }
         NeoBadge(
             text = pillText,
             backgroundColor = pillBg,
             contentColor = pillFg,
-            onClick = onOpenNetworkSelector,
+            onClick = onOpenTorController,
             modifier = Modifier.height(42.dp)
         )
 
-        // Panic Button (Instant Zero-Trace Nuke)
+        // Custom 2D Panic Button
         Box(
             modifier = Modifier
                 .size(42.dp)
@@ -495,9 +461,7 @@ private fun TopBrowserBar(
                 .clickable(onClick = onPanicWipe),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Default.DeleteForever,
-                contentDescription = "Panik İmha",
+            NeoPanicIcon(
                 tint = colors.onSecondary,
                 modifier = Modifier.size(20.dp)
             )
@@ -527,7 +491,7 @@ private fun TopBrowserBar(
 private fun NewTabDashboard(
     state: BrowserUiState,
     onNavigate: (String) -> Unit,
-    onSwitchNetworkMode: (NetworkMode) -> Unit,
+    onOpenTorController: () -> Unit,
     onNewTorIdentity: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -541,33 +505,20 @@ private fun NewTabDashboard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Brand Masthead
+        // Brand Masthead with 2D Mullvad-Style Rabbit Mascot
         NeoCard(
             backgroundColor = colors.surface,
             contentPadding = PaddingValues(16.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .background(colors.primary, RoundedCornerShape(4.dp))
-                                .border(2.dp, colors.border, RoundedCornerShape(4.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = null,
-                                tint = colors.onPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
+                        RabbitMascotBadge(size = 54.dp, cornerRadius = 8.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
                                 text = "ANDFAST",
@@ -575,7 +526,7 @@ private fun NewTabDashboard(
                                 color = colors.text
                             )
                             Text(
-                                text = "ULTRA GİZLİ • SIFIR İZ TARAYICI",
+                                text = "KALICI TOR • SIFIR İZ TARAYICI",
                                 style = NeoTheme.type.monoBold,
                                 color = colors.primary
                             )
@@ -588,7 +539,6 @@ private fun NewTabDashboard(
                     )
                 }
 
-                // Inline Search Input right on Home Dashboard
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -609,11 +559,7 @@ private fun NewTabDashboard(
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchText.isEmpty()) {
                             Text(
-                                text = if (state.settings.networkMode == NetworkMode.TOR) {
-                                    "DuckDuckGo .onion ile gizlice ara..."
-                                } else {
-                                    "Gizlice ara veya .onion / URL yaz..."
-                                },
+                                text = "DuckDuckGo .onion ile gizlice ara...",
                                 style = NeoTheme.type.body,
                                 color = colors.textMuted,
                                 maxLines = 1,
@@ -648,103 +594,70 @@ private fun NewTabDashboard(
             }
         }
 
-        // Live Tunnel & Encryption Card
+        // Tor Network Controller & Kill-Switch Card
         NeoCard(
             backgroundColor = colors.surface,
-            contentPadding = PaddingValues(16.dp)
+            contentPadding = PaddingValues(16.dp),
+            onClick = onOpenTorController
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("ŞİFRELİ TÜNEL DURUMU", style = NeoTheme.type.label, color = colors.textMuted)
-                    val statusLabel = when (state.settings.networkMode) {
-                        NetworkMode.TOR -> when (val ts = state.torState) {
-                            is TorState.Connected -> "TOR BAĞLI • 3 KATMAN ŞİFRELİ"
-                            is TorState.Bootstrapping -> "BAĞLANIYOR %${ts.progress}"
-                            is TorState.Error -> "HATA"
-                            TorState.Disconnected -> "KAPALI"
-                        }
-                        NetworkMode.FAST_DOH -> "DoH AKTİF • ${state.settings.dohProvider.name}"
-                        NetworkMode.CUSTOM_PROXY -> "ÖZEL SOCKS5 • ${state.settings.customProxyHost}:${state.settings.customProxyPort}"
-                    }
+                    Text("TOR AĞI KONTROLCÜSÜ", style = NeoTheme.type.label, color = colors.textMuted)
                     NeoBadge(
-                        text = statusLabel,
-                        backgroundColor = if (state.isTunnelReady) colors.success else colors.primary,
-                        contentColor = if (state.isTunnelReady) colors.onSecondary else colors.onPrimary
+                        text = "KILL-SWITCH AKTİF",
+                        backgroundColor = colors.success,
+                        contentColor = colors.onSecondary
                     )
                 }
 
-                if (state.settings.networkMode == NetworkMode.TOR && state.torState is TorState.Bootstrapping) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        LinearProgressIndicator(
-                            progress = { state.torState.progress / 100f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(10.dp)
-                                .border(1.5.dp, colors.border, RoundedCornerShape(2.dp)),
-                            color = colors.primary,
-                            trackColor = colors.elevated
-                        )
-                        Text(
-                            text = state.torState.summary,
-                            style = NeoTheme.type.mono,
-                            color = colors.textMuted
-                        )
-                    }
-                } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    NeoOnionNodesIcon(
+                        activeCount = 3,
+                        activeColor = colors.success,
+                        inactiveColor = colors.elevated,
+                        borderColor = colors.border,
+                        modifier = Modifier.size(width = 110.dp, height = 24.dp)
+                    )
+                    val circuits = (state.torState as? TorState.Connected)?.telemetry?.activeCircuits ?: 1
                     Text(
-                        text = when (state.settings.networkMode) {
-                            NetworkMode.TOR ->
-                                "Trafik 3 farklı Tor rölesinden katmanlı şifrelenerek geçer. Gerçek IP adresiniz, DNS sorgularınız ve .onion adresleriniz 3. taraflardan tamamen gizlidir."
-                            NetworkMode.FAST_DOH ->
-                                "Tüm DNS çözümlemeleri şifreli ${state.settings.dohProvider.label} üzerinden yapılır; HTTPS-Only ve İzleyici Kalkanı aktiftir."
-                            NetworkMode.CUSTOM_PROXY ->
-                                "Trafik uzak DNS çözümlemeli SOCKS5 (${state.settings.customProxyHost}:${state.settings.customProxyPort}) üzerinden tünellenir."
-                        },
-                        style = NeoTheme.type.body,
+                        text = "$circuits aktif devre • 2.5sn nabız",
+                        style = NeoTheme.type.mono,
                         color = colors.textMuted
                     )
                 }
 
-                // Mode Switcher Pills
+                Text(
+                    text = "Tüm bağlantılar yalnızca 3 katmanlı şifreli Tor tünelinden geçer. Tor koparsa internet anında kesilir.",
+                    style = NeoTheme.type.body,
+                    color = colors.textMuted
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    NetworkMode.entries.forEach { mode ->
-                        val selected = state.settings.networkMode == mode
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (selected) colors.primary else colors.elevated)
-                                .border(2.dp, colors.border, RoundedCornerShape(4.dp))
-                                .clickable { onSwitchNetworkMode(mode) }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = mode.shortBadge,
-                                style = NeoTheme.type.monoBold,
-                                color = if (selected) colors.onPrimary else colors.text
-                            )
-                        }
-                    }
-                }
-
-                if (state.settings.networkMode == NetworkMode.TOR) {
                     NeoButton(
                         onClick = onNewTorIdentity,
                         backgroundColor = colors.secondary,
                         contentColor = colors.onSecondary,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("YENİ TOR KİMLİĞİ & ÇIKIŞ IP'Sİ AL", style = NeoTheme.type.label)
+                        Text("YENİ TOR KİMLİĞİ", style = NeoTheme.type.label)
+                    }
+                    NeoButton(
+                        onClick = onOpenTorController,
+                        backgroundColor = colors.elevated,
+                        contentColor = colors.text
+                    ) {
+                        Text("KONTROLCÜ", style = NeoTheme.type.label)
                     }
                 }
             }
@@ -793,36 +706,24 @@ private fun NewTabDashboard(
             }
         }
 
-        // Active Protection Badges
+        // Permanently Locked Protections Card
         NeoCard(
             backgroundColor = colors.elevated,
             contentPadding = PaddingValues(14.dp),
             onClick = onOpenSettings
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("OTOMATİK AKTİF KORUMALAR", style = NeoTheme.type.label, color = colors.text)
+                Text("KALICI KİLİTLİ KORUMALAR (DEĞİŞTİRİLEMEZ)", style = NeoTheme.type.label, color = colors.text)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    NeoBadge(
-                        text = if (state.settings.webrtcBlock) "WebRTC KAPALI" else "WebRTC AÇIK",
-                        backgroundColor = if (state.settings.webrtcBlock) colors.success else colors.warning,
-                        contentColor = colors.onSecondary
-                    )
-                    NeoBadge(
-                        text = if (state.settings.fingerprintShield) "FP MASKE" else "FP KAPALI",
-                        backgroundColor = if (state.settings.fingerprintShield) colors.success else colors.warning,
-                        contentColor = colors.onSecondary
-                    )
-                    NeoBadge(
-                        text = if (state.settings.httpsOnly) "HTTPS-ONLY" else "HTTP AÇIK",
-                        backgroundColor = if (state.settings.httpsOnly) colors.secondary else colors.warning,
-                        contentColor = colors.onSecondary
-                    )
+                    NeoBadge("WebRTC KAPALI", colors.success, colors.onSecondary)
+                    NeoBadge("FP MASKE", colors.success, colors.onSecondary)
+                    NeoBadge("0-COOKIE", colors.secondary, colors.onSecondary)
                 }
                 Text(
-                    text = "Çerez Politikası: ${state.settings.cookiePolicy.labelTr} • Geçmiş Kaydı: KAPALI",
+                    text = "HTTPS-Only + URL Temizleyici + Geçmiş Tutma Kapalı • Tamamen Kilitli",
                     style = NeoTheme.type.mono,
                     color = colors.textMuted
                 )
@@ -905,85 +806,6 @@ private fun QuickShortcutCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-private fun TorBootstrappingGate(
-    torState: TorState,
-    queuedUrl: String,
-    onSwitchToFastDoh: () -> Unit,
-    onCancelToHome: () -> Unit
-) {
-    val colors = NeoTheme.colors
-    val progress = (torState as? TorState.Bootstrapping)?.progress ?: 0
-    val summary = when (torState) {
-        is TorState.Bootstrapping -> torState.summary
-        is TorState.Error -> torState.message
-        else -> "Tor tüneli hazırlanıyor..."
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        NeoCard(
-            backgroundColor = colors.surface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                NeoBadge(
-                    text = "SIFIR SIZINTI KALKANI AKTİF",
-                    backgroundColor = colors.primary,
-                    contentColor = colors.onPrimary
-                )
-                Text(
-                    text = "Tor Şifreli Tüneli Kuruluyor (%$progress)",
-                    style = NeoTheme.type.h3,
-                    color = colors.text
-                )
-                LinearProgressIndicator(
-                    progress = { progress / 100f },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(12.dp)
-                        .border(2.dp, colors.border, RoundedCornerShape(2.dp)),
-                    color = colors.primary,
-                    trackColor = colors.elevated
-                )
-                Text(text = summary, style = NeoTheme.type.mono, color = colors.textMuted)
-                Text(
-                    text = "Bekleyen hedef: $queuedUrl\nGerçek IP adresinizin sızmaması için bağlantı Tor %100 olunca otomatik açılacaktır.",
-                    style = NeoTheme.type.body,
-                    color = colors.text
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    NeoButton(
-                        onClick = onSwitchToFastDoh,
-                        backgroundColor = colors.secondary,
-                        contentColor = colors.onSecondary,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Hızlı DoH Modu", style = NeoTheme.type.label)
-                    }
-                    NeoButton(
-                        onClick = onCancelToHome,
-                        backgroundColor = colors.elevated,
-                        contentColor = colors.text
-                    ) {
-                        Text("Ana Sayfa", style = NeoTheme.type.label)
-                    }
-                }
-            }
         }
     }
 }
@@ -1078,7 +900,6 @@ private fun BottomBrowserBar(
     canGoBack: Boolean,
     canGoForward: Boolean,
     tabCount: Int,
-    isTorMode: Boolean,
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
     onGoHome: () -> Unit,
@@ -1120,11 +941,10 @@ private fun BottomBrowserBar(
         IconButton(onClick = onReloadOrNewCircuit) {
             Icon(
                 imageVector = Icons.Default.Refresh,
-                contentDescription = if (isTorMode) "Yenile / Yeni Tor Devresi" else "Yenile",
+                contentDescription = "Yenile / Yeni Tor Devresi",
                 tint = colors.text
             )
         }
-        // Brave-style Tab Counter Square
         Box(
             modifier = Modifier
                 .size(34.dp)
@@ -1158,6 +978,7 @@ private fun BrowserOverflowDialog(
     onToggleDesktop: () -> Unit,
     onCopyCleanUrl: () -> Unit,
     onShareCleanUrl: () -> Unit,
+    onOpenTorController: () -> Unit,
     onNewTorIdentity: () -> Unit,
     onLockNow: () -> Unit,
     onOpenSettings: () -> Unit
@@ -1170,6 +991,16 @@ private fun BrowserOverflowDialog(
         title = { Text("AndFast Araçları", style = NeoTheme.type.h3) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MenuActionRow(
+                    icon = Icons.Default.Public,
+                    label = "Tor Ağı Kontrolcüsü & Devre Haritası",
+                    onClick = onOpenTorController
+                )
+                MenuActionRow(
+                    icon = Icons.Default.Refresh,
+                    label = "Yeni Tor Kimliği (IP Değiştir)",
+                    onClick = onNewTorIdentity
+                )
                 MenuActionRow(
                     icon = Icons.Default.DesktopWindows,
                     label = if (state.activeTab.isDesktopMode) "Mobil Görünüme Geç" else "Masaüstü Sitesi İste",
@@ -1190,13 +1021,6 @@ private fun BrowserOverflowDialog(
                     label = "Temiz URL Paylaş",
                     onClick = onShareCleanUrl
                 )
-                if (state.settings.networkMode == NetworkMode.TOR) {
-                    MenuActionRow(
-                        icon = Icons.Default.Public,
-                        label = "Yeni Tor Kimliği (Devre Yenile)",
-                        onClick = onNewTorIdentity
-                    )
-                }
                 if (state.isPinSet) {
                     MenuActionRow(
                         icon = Icons.Default.Lock,
@@ -1206,7 +1030,7 @@ private fun BrowserOverflowDialog(
                 }
                 MenuActionRow(
                     icon = Icons.Default.Security,
-                    label = "Tüm Gizlilik & Ağ Ayarları",
+                    label = "Cihaz Güvenliği & Tema Ayarları",
                     onClick = onOpenSettings
                 )
             }

@@ -2,7 +2,6 @@ package com.andfast.browser.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -22,10 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
-import com.andfast.browser.core.model.NetworkMode
-import com.andfast.browser.core.model.PrivacySettings
 import com.andfast.browser.core.privacy.UrlSanitizer
 import com.andfast.browser.ui.browser.BrowserUiState
 import com.andfast.browser.ui.components.NeoBadge
@@ -34,15 +29,18 @@ import com.andfast.browser.ui.components.NeoCard
 import com.andfast.browser.ui.components.NeoSwitchRow
 import com.andfast.browser.ui.theme.NeoTheme
 
+/**
+ * Displays permanently locked privacy shields for the current tab,
+ * blocked tracker domains, and the single temporary per-tab JavaScript toggle.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShieldSheet(
     state: BrowserUiState,
     onDismiss: () -> Unit,
-    onUpdateSettings: (PrivacySettings) -> Unit,
-    onSwitchNetworkMode: (NetworkMode) -> Unit,
-    onNewTorIdentity: () -> Unit,
-    onReload: () -> Unit
+    onToggleJavascript: () -> Unit,
+    onOpenTorController: () -> Unit,
+    onNewTorIdentity: () -> Unit
 ) {
     val colors = NeoTheme.colors
     val tab = state.activeTab
@@ -77,93 +75,52 @@ fun ShieldSheet(
                 )
             }
 
-            // Network quick mode switch
+            // Locked Privacy Policy Status
             NeoCard(
                 backgroundColor = colors.elevated,
                 contentPadding = PaddingValues(12.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("AKTİF ŞİFRELİ TÜNEL", style = NeoTheme.type.label, color = colors.text)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        NetworkMode.entries.forEach { mode ->
-                            val selected = state.settings.networkMode == mode
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (selected) colors.primary else colors.surface)
-                                    .border(2.dp, colors.border, RoundedCornerShape(4.dp))
-                                    .clickable { onSwitchNetworkMode(mode) }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = mode.shortBadge,
-                                    style = NeoTheme.type.monoBold,
-                                    color = if (selected) colors.onPrimary else colors.text
-                                )
-                            }
-                        }
-                    }
-                    if (state.settings.networkMode == NetworkMode.TOR) {
-                        NeoButton(
-                            onClick = onNewTorIdentity,
-                            backgroundColor = colors.secondary,
-                            contentColor = colors.onSecondary,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Yeni Tor Devresi (IP Değiştir)", style = NeoTheme.type.label)
-                        }
-                    }
+                    Text("KALICI KİLİTLİ KORUMALAR", style = NeoTheme.type.label, color = colors.text)
+                    LockedPolicyLine("Tor Ağı + Kill-Switch", "ZORUNLU AKTİF")
+                    LockedPolicyLine("Reklam & İzleyici Engelleyici", "KİLİTLİ (${tab.blockedCount} engel)")
+                    LockedPolicyLine("Parmak İzi & WebRTC Koruması", "KİLİTLİ")
+                    LockedPolicyLine("HTTPS-Only & URL Temizleyici", "KİLİTLİ (${tab.cleanedParamsCount} temiz)")
+                    LockedPolicyLine("Çerez & Geçmiş Kaydı", "TAMAMEN KAPALI")
                 }
             }
 
-            // Quick Shield Toggles
+            // Single permissible temporary control in Shield: per-tab JavaScript toggle
             NeoSwitchRow(
-                title = "Reklam & İzleyici Engelleyici",
-                subtitle = "Bu sekmede ${tab.blockedCount} istek engellendi",
-                checked = state.settings.adTrackerBlocker,
-                onCheckedChange = {
-                    onUpdateSettings(state.settings.copy(adTrackerBlocker = it))
-                    onReload()
+                title = "Bu Sekmede JavaScript (Geçici)",
+                subtitle = "Yalnızca bozulan siteler için kapatıp açabilirsiniz; kaydedilmez",
+                checked = tab.isJavascriptEnabled,
+                onCheckedChange = { onToggleJavascript() }
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NeoButton(
+                    onClick = onNewTorIdentity,
+                    backgroundColor = colors.secondary,
+                    contentColor = colors.onSecondary,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Yeni Tor Kimliği", style = NeoTheme.type.label)
                 }
-            )
-            NeoSwitchRow(
-                title = "Parmak İzi (Fingerprint) Koruması",
-                subtitle = "Canvas, WebGL, Audio ve saat dilimi (UTC) maskeleme",
-                checked = state.settings.fingerprintShield,
-                onCheckedChange = {
-                    onUpdateSettings(state.settings.copy(fingerprintShield = it))
-                    onReload()
+                NeoButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenTorController()
+                    },
+                    backgroundColor = colors.elevated,
+                    contentColor = colors.text
+                ) {
+                    Text("Tor Kontrolcüsü", style = NeoTheme.type.label)
                 }
-            )
-            NeoSwitchRow(
-                title = "WebRTC IP Sızıntısı Engelleyici",
-                subtitle = "Yerel ve gerçek IP sızıntılarını JS katmanında keser",
-                checked = state.settings.webrtcBlock,
-                onCheckedChange = {
-                    onUpdateSettings(state.settings.copy(webrtcBlock = it))
-                    onReload()
-                }
-            )
-            NeoSwitchRow(
-                title = "URL Takip Parametresi Temizleyici",
-                subtitle = "utm_*, fbclid, gclid vb. temizlenir (${tab.cleanedParamsCount} temizlendi)",
-                checked = state.settings.urlSanitizer,
-                onCheckedChange = { onUpdateSettings(state.settings.copy(urlSanitizer = it)) }
-            )
-            NeoSwitchRow(
-                title = "JavaScript Çalıştır",
-                subtitle = "Maksimum gizlilik için güvensiz sitelerde kapatabilirsiniz",
-                checked = state.settings.javascriptEnabled,
-                onCheckedChange = {
-                    onUpdateSettings(state.settings.copy(javascriptEnabled = it))
-                    onReload()
-                }
-            )
+            }
 
             if (tab.blockedHosts.isNotEmpty()) {
                 NeoCard(
@@ -179,7 +136,7 @@ fun ShieldSheet(
                         Spacer(modifier = Modifier.height(4.dp))
                         tab.blockedHosts.take(15).forEach { blocked ->
                             Text(
-                                text = "• $blocked",
+                                text = "- $blocked",
                                 style = NeoTheme.type.mono,
                                 color = colors.danger
                             )
@@ -187,6 +144,30 @@ fun ShieldSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LockedPolicyLine(label: String, status: String) {
+    val colors = NeoTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface, RoundedCornerShape(4.dp))
+            .border(1.5.dp, colors.border, RoundedCornerShape(4.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = NeoTheme.type.body, color = colors.text)
+        Box(
+            modifier = Modifier
+                .background(colors.success, RoundedCornerShape(3.dp))
+                .border(1.dp, colors.border, RoundedCornerShape(3.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        ) {
+            Text(status, style = NeoTheme.type.monoBold, color = colors.onSecondary)
         }
     }
 }

@@ -1,13 +1,24 @@
 package com.andfast.browser.core.privacy
 
-import com.andfast.browser.core.model.PrivacySettings
-import com.andfast.browser.core.model.SearchEngine
+import com.andfast.browser.core.model.LockedPrivacyPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PrivacyCoreTest {
+
+    @Test
+    fun `locked privacy policy permanently enforces tor-only and zero-trace defaults`() {
+        assertTrue(LockedPrivacyPolicy.TOR_ONLY)
+        assertTrue(LockedPrivacyPolicy.DUCKDUCKGO_ONION_ONLY)
+        assertTrue(LockedPrivacyPolicy.AD_TRACKER_BLOCKER)
+        assertTrue(LockedPrivacyPolicy.FINGERPRINT_SHIELD)
+        assertTrue(LockedPrivacyPolicy.WEBRTC_BLOCK)
+        assertTrue(LockedPrivacyPolicy.HTTPS_ONLY_CLEARNET)
+        assertTrue(LockedPrivacyPolicy.ZERO_COOKIES)
+        assertTrue(LockedPrivacyPolicy.ZERO_HISTORY)
+    }
 
     @Test
     fun `sanitizeUrl strips tracking parameters while preserving functional query params`() {
@@ -22,36 +33,28 @@ class PrivacyCoreTest {
     fun `enforceHttps upgrades clearnet http but preserves onion and localhost`() {
         assertEquals(
             "https://example.com/test",
-            UrlSanitizer.enforceHttpsIfNeeded("http://example.com/test", httpsOnly = true)
+            UrlSanitizer.enforceHttps("http://example.com/test")
         )
         assertEquals(
             "http://exampletestaddressv3.onion/path",
-            UrlSanitizer.enforceHttpsIfNeeded("http://exampletestaddressv3.onion/path", httpsOnly = true)
+            UrlSanitizer.enforceHttps("http://exampletestaddressv3.onion/path")
         )
         assertEquals(
             "http://127.0.0.1:8080/status",
-            UrlSanitizer.enforceHttpsIfNeeded("http://127.0.0.1:8080/status", httpsOnly = true)
+            UrlSanitizer.enforceHttps("http://127.0.0.1:8080/status")
         )
     }
 
     @Test
-    fun `resolveOmniboxInput routes searches to DuckDuckGo onion when Tor active`() {
-        val settings = PrivacySettings(
-            searchEngine = SearchEngine.DUCKDUCKGO,
-            preferOnionDuckDuckGo = true
-        )
-        val torSearch = UrlSanitizer.resolveOmniboxInput("gizli arama", settings, isTorMode = true)
-        assertTrue(torSearch.startsWith(UrlSanitizer.DUCKDUCKGO_ONION_BASE))
-        assertTrue(torSearch.contains("q=gizli+arama"))
-
-        val dohSearch = UrlSanitizer.resolveOmniboxInput("gizli arama", settings, isTorMode = false)
-        assertTrue(dohSearch.startsWith(UrlSanitizer.DUCKDUCKGO_CLEARNET_BASE))
+    fun `resolveOmniboxInput always routes search queries to DuckDuckGo onion`() {
+        val onionSearch = UrlSanitizer.resolveOmniboxInput("gizli arama")
+        assertTrue(onionSearch.startsWith(UrlSanitizer.DUCKDUCKGO_ONION_BASE))
+        assertTrue(onionSearch.contains("q=gizli+arama"))
     }
 
     @Test
     fun `resolveOmniboxInput resolves bare onion domains with http`() {
-        val settings = PrivacySettings()
-        val onionUrl = UrlSanitizer.resolveOmniboxInput("testaddressv3.onion/login", settings, isTorMode = true)
+        val onionUrl = UrlSanitizer.resolveOmniboxInput("testaddressv3.onion/login")
         assertEquals("http://testaddressv3.onion/login", onionUrl)
     }
 

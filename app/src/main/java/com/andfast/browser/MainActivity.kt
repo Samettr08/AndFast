@@ -16,13 +16,18 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.andfast.browser.core.network.TorState
+import com.andfast.browser.core.privacy.UrlSanitizer
 import com.andfast.browser.core.security.SecurityManager
 import com.andfast.browser.ui.browser.BrowserViewModel
 import com.andfast.browser.ui.screens.BrowserScreen
+import com.andfast.browser.ui.screens.KillSwitchOverlay
 import com.andfast.browser.ui.screens.LockScreen
 import com.andfast.browser.ui.screens.SettingsScreen
 import com.andfast.browser.ui.screens.ShieldSheet
 import com.andfast.browser.ui.screens.TabsSheet
+import com.andfast.browser.ui.screens.TorConnectingScreen
+import com.andfast.browser.ui.screens.TorControllerSheet
 import com.andfast.browser.ui.theme.AndFastTheme
 
 class MainActivity : FragmentActivity() {
@@ -52,6 +57,7 @@ class MainActivity : FragmentActivity() {
 
             AndFastTheme(themeMode = state.settings.themeMode) {
                 when {
+                    // 1. Optional PIN / Biometric Gate
                     state.isLocked -> {
                         LockScreen(
                             biometricEnabled = state.settings.biometricEnabled,
@@ -70,6 +76,7 @@ class MainActivity : FragmentActivity() {
                         )
                     }
 
+                    // 2. Device Security & Theme Settings
                     state.showSettings -> {
                         BackHandler { viewModel.setSettingsVisible(false) }
                         SettingsScreen(
@@ -83,16 +90,33 @@ class MainActivity : FragmentActivity() {
                         )
                     }
 
+                    // 3. Kill-Switch Curtain (whenever Tor drops or network disconnects)
+                    state.torState is TorState.KillSwitchLocked -> {
+                        KillSwitchOverlay(
+                            lockedState = state.torState as TorState.KillSwitchLocked,
+                            onReconnectTor = { viewModel.reconnectTor() },
+                            onPanicWipe = { viewModel.panicWipe() }
+                        )
+                    }
+
+                    // 4. Animated Tor Launch Gate (until 100% Connected)
+                    state.torState is TorState.Connecting || !state.isTorHealthy -> {
+                        val connecting = (state.torState as? TorState.Connecting)
+                            ?: TorState.Connecting(99, 3, "Tor tüneli doğrulanıyor...")
+                        TorConnectingScreen(connecting = connecting)
+                    }
+
+                    // 5. Connected Tor-Only Browser
                     else -> {
                         BackHandler {
                             when {
                                 state.showMenuSheet -> viewModel.setMenuSheetVisible(false)
+                                state.showTorController -> viewModel.setTorControllerVisible(false)
                                 state.showShieldSheet -> viewModel.setShieldSheetVisible(false)
                                 state.showTabsSheet -> viewModel.setTabsSheetVisible(false)
                                 state.showFindInPage -> viewModel.toggleFindInPage(false)
                                 state.activeTab.canGoBack -> viewModel.goBack()
-                                state.activeTab.url != com.andfast.browser.core.privacy.UrlSanitizer.HOME_URL ->
-                                    viewModel.goHome()
+                                state.activeTab.url != UrlSanitizer.HOME_URL -> viewModel.goHome()
                                 else -> finish()
                             }
                         }
@@ -105,12 +129,12 @@ class MainActivity : FragmentActivity() {
                             onReload = { viewModel.reload() },
                             onGoHome = { viewModel.goHome() },
                             onOpenShield = { viewModel.setShieldSheetVisible(true) },
+                            onOpenTorController = { viewModel.setTorControllerVisible(true) },
                             onOpenTabs = { viewModel.setTabsSheetVisible(true) },
                             onOpenSettings = { viewModel.setSettingsVisible(true) },
                             onOpenMenu = { viewModel.setMenuSheetVisible(true) },
                             onDismissMenu = { viewModel.setMenuSheetVisible(false) },
                             onPanicWipe = { viewModel.panicWipe() },
-                            onSwitchNetworkMode = { viewModel.switchNetworkMode(it) },
                             onNewTorIdentity = { viewModel.requestNewTorIdentity() },
                             onToggleDesktopMode = { viewModel.toggleDesktopMode() },
                             onToggleFindInPage = { viewModel.toggleFindInPage(it) },
@@ -119,7 +143,7 @@ class MainActivity : FragmentActivity() {
                             onCopyCleanUrl = { copyCleanUrl() },
                             onShareCleanUrl = { shareCleanUrl() },
                             onLockNow = { viewModel.lockNow() },
-                            onConfirmSafeDownload = { viewModel.downloadPendingSafelyViaTunnel() },
+                            onConfirmSafeDownload = { viewModel.downloadPendingSafelyViaTor() },
                             onDismissDownload = { viewModel.dismissPendingDownload() },
                             onDismissToast = { viewModel.clearToast() }
                         )
@@ -128,10 +152,21 @@ class MainActivity : FragmentActivity() {
                             ShieldSheet(
                                 state = state,
                                 onDismiss = { viewModel.setShieldSheetVisible(false) },
-                                onUpdateSettings = { viewModel.updateSettings(it) },
-                                onSwitchNetworkMode = { viewModel.switchNetworkMode(it) },
-                                onNewTorIdentity = { viewModel.requestNewTorIdentity() },
-                                onReload = { viewModel.reload() }
+                                onToggleJavascript = { viewModel.toggleTabJavascript() },
+                                onOpenTorController = { viewModel.setTorControllerVisible(true) },
+                                onNewTorIdentity = { viewModel.requestNewTorIdentity() }
+                            )
+                        }
+
+                        if (state.showTorController) {
+                            TorControllerSheet(
+                                torState = state.torState,
+                                onDismiss = { viewModel.setTorControllerVisible(false) },
+                                onNewCircuit = { viewModel.requestNewTorIdentity() },
+                                onForceReconnect = {
+                                    viewModel.setTorControllerVisible(false)
+                                    viewModel.reconnectTor()
+                                }
                             )
                         }
 

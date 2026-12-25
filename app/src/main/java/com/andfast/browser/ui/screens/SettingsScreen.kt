@@ -39,13 +39,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.andfast.browser.core.model.AppIconAlias
-import com.andfast.browser.core.model.CookiePolicy
-import com.andfast.browser.core.model.DohProvider
-import com.andfast.browser.core.model.NetworkMode
 import com.andfast.browser.core.model.PrivacySettings
-import com.andfast.browser.core.model.SearchEngine
 import com.andfast.browser.core.model.ThemeMode
 import com.andfast.browser.core.security.SecurityManager
 import com.andfast.browser.ui.components.NeoBadge
@@ -54,6 +51,11 @@ import com.andfast.browser.ui.components.NeoCard
 import com.andfast.browser.ui.components.NeoSwitchRow
 import com.andfast.browser.ui.theme.NeoTheme
 
+/**
+ * Clean v2 Settings: core Tor/onion/privacy shields are permanently locked,
+ * exposing only device security (PIN, Biometric, FLAG_SECURE, Discreet Icon,
+ * Background Auto-Wipe) and Neobrutalism theme choice.
+ */
 @Composable
 fun SettingsScreen(
     settings: PrivacySettings,
@@ -72,10 +74,6 @@ fun SettingsScreen(
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
 
-    var proxyHostInput by remember(settings.customProxyHost) { mutableStateOf(settings.customProxyHost) }
-    var proxyPortInput by remember(settings.customProxyPort) { mutableStateOf(settings.customProxyPort.toString()) }
-    var searxInput by remember(settings.customSearxUrl) { mutableStateOf(settings.customSearxUrl) }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -83,7 +81,6 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -99,7 +96,7 @@ fun SettingsScreen(
                     tint = colors.text
                 )
             }
-            Text("ANDFAST GİZLİLİK AYARLARI", style = NeoTheme.type.h3, color = colors.text)
+            Text("ANDFAST GÜVENLİK AYARLARI", style = NeoTheme.type.h3, color = colors.text)
         }
 
         Column(
@@ -109,178 +106,43 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 1. AĞ & ŞİFRELİ TÜNEL
-            SectionHeader("AĞ & ŞİFRELİ TÜNEL")
-            NeoCard(contentPadding = PaddingValues(14.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Varsayılan Anonimlik Modu", style = NeoTheme.type.label, color = colors.text)
-                    NetworkMode.entries.forEach { mode ->
-                        SelectableOptionRow(
-                            label = mode.labelTr,
-                            badge = mode.shortBadge,
-                            selected = settings.networkMode == mode,
-                            onClick = { onUpdateSettings(settings.copy(networkMode = mode)) }
-                        )
+            // Locked Core Policy Banner
+            SectionHeader("KALICI ANONİMLİK POLİTİKASI (KİLİTLİ)")
+            NeoCard(
+                backgroundColor = colors.surface,
+                borderColor = colors.success,
+                contentPadding = PaddingValues(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Tor + Kill-Switch + DuckDuckGo .onion", style = NeoTheme.type.label, color = colors.text)
+                        NeoBadge("ZORUNLU", colors.success, colors.onSecondary)
                     }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("DNS-over-HTTPS (DoH) Sağlayıcı", style = NeoTheme.type.label, color = colors.text)
-                    DohProvider.entries.forEach { provider ->
-                        SelectableOptionRow(
-                            label = provider.label,
-                            badge = "DoH",
-                            selected = settings.dohProvider == provider,
-                            onClick = { onUpdateSettings(settings.copy(dohProvider = provider)) }
-                        )
-                    }
-
-                    if (settings.networkMode == NetworkMode.CUSTOM_PROXY) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("Özel SOCKS5 / Orbot Sunucusu", style = NeoTheme.type.label, color = colors.text)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            NeoTextInput(
-                                value = proxyHostInput,
-                                onValueChange = { proxyHostInput = it },
-                                placeholder = "127.0.0.1",
-                                modifier = Modifier.weight(2f)
-                            )
-                            NeoTextInput(
-                                value = proxyPortInput,
-                                onValueChange = { proxyPortInput = it.filter { ch -> ch.isDigit() } },
-                                placeholder = "9050",
-                                keyboardType = KeyboardType.Number,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        NeoButton(
-                            onClick = {
-                                val parsedPort = proxyPortInput.toIntOrNull()?.coerceIn(1, 65535) ?: 9050
-                                onUpdateSettings(
-                                    settings.copy(
-                                        customProxyHost = proxyHostInput.trim().ifEmpty { "127.0.0.1" },
-                                        customProxyPort = parsedPort
-                                    )
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Özel Proxy'yi Kaydet ve Uygula", style = NeoTheme.type.label)
-                        }
-                    }
-
-                    NeoSwitchRow(
-                        title = "HTTPS-Only Zorlama",
-                        subtitle = "Clearnet HTTP isteklerini HTTPS'ye yükseltir (.onion hariç)",
-                        checked = settings.httpsOnly,
-                        onCheckedChange = { onUpdateSettings(settings.copy(httpsOnly = it)) }
+                    Text(
+                        text = "Tor dışı ağ modları ve diğer arama motorları kaldırılmıştır. Reklam/İzleyici engelleyici, WebRTC engeli, Parmak İzi koruması, HTTPS-Only, URL temizleyici, Sıfır Çerez ve Sıfır Geçmiş kalıcı olarak açıktır.",
+                        style = NeoTheme.type.body,
+                        color = colors.textMuted
                     )
                 }
             }
 
-            // 2. ARAMA MOTORU & .ONION
-            SectionHeader("ARAMA MOTORU & .ONION")
-            NeoCard(contentPadding = PaddingValues(14.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SearchEngine.entries.forEach { engine ->
-                        SelectableOptionRow(
-                            label = engine.label,
-                            badge = if (engine == SearchEngine.DUCKDUCKGO) ".ONION" else "HTTPS",
-                            selected = settings.searchEngine == engine,
-                            onClick = { onUpdateSettings(settings.copy(searchEngine = engine)) }
-                        )
-                    }
-
-                    if (settings.searchEngine == SearchEngine.DUCKDUCKGO) {
-                        NeoSwitchRow(
-                            title = "Tor Modunda DuckDuckGo .onion Kullan",
-                            subtitle = "Aramalar çıkış düğümüne uğramadan doğrudan .onion v3'e gider",
-                            checked = settings.preferOnionDuckDuckGo,
-                            onCheckedChange = { onUpdateSettings(settings.copy(preferOnionDuckDuckGo = it)) }
-                        )
-                    }
-
-                    if (settings.searchEngine == SearchEngine.CUSTOM_SEARXNG) {
-                        NeoTextInput(
-                            value = searxInput,
-                            onValueChange = { searxInput = it },
-                            placeholder = "https://priv.au"
-                        )
-                        NeoButton(
-                            onClick = { onUpdateSettings(settings.copy(customSearxUrl = searxInput.trim())) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("SearXNG Adresini Kaydet", style = NeoTheme.type.label)
-                        }
-                    }
-                }
-            }
-
-            // 3. GİZLİLİK KALKANI & PARMAK İZİ
-            SectionHeader("GİZLİLİK KALKANI & VERİ İZOLASYONU")
-            NeoCard(contentPadding = PaddingValues(14.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    NeoSwitchRow(
-                        title = "Çevrimdışı Reklam & İzleyici Engelleyici",
-                        subtitle = "600+ reklam/izleyici alan adını dış istek sızdırmadan engeller",
-                        checked = settings.adTrackerBlocker,
-                        onCheckedChange = { onUpdateSettings(settings.copy(adTrackerBlocker = it)) }
-                    )
-                    NeoSwitchRow(
-                        title = "Parmak İzi (Fingerprint) Koruması",
-                        subtitle = "Canvas, WebGL, AudioContext, çekirdek ve UTC saat maskeleme",
-                        checked = settings.fingerprintShield,
-                        onCheckedChange = { onUpdateSettings(settings.copy(fingerprintShield = it)) }
-                    )
-                    NeoSwitchRow(
-                        title = "WebRTC IP Sızıntısı Engelleyici",
-                        subtitle = "RTCPeerConnection ve medya cihazı sızıntılarını kapatır",
-                        checked = settings.webrtcBlock,
-                        onCheckedChange = { onUpdateSettings(settings.copy(webrtcBlock = it)) }
-                    )
-                    NeoSwitchRow(
-                        title = "URL Takip Parametresi Temizleyici",
-                        subtitle = "utm_*, fbclid, gclid, igshid parametrelerini otomatik siler",
-                        checked = settings.urlSanitizer,
-                        onCheckedChange = { onUpdateSettings(settings.copy(urlSanitizer = it)) }
-                    )
-                    NeoSwitchRow(
-                        title = "JavaScript Varsayılanı",
-                        subtitle = "Ultra sıkı mod için kapatılabilir (bazı siteler bozulabilir)",
-                        checked = settings.javascriptEnabled,
-                        onCheckedChange = { onUpdateSettings(settings.copy(javascriptEnabled = it)) }
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Çerez (Cookie) Politikası", style = NeoTheme.type.label, color = colors.text)
-                    CookiePolicy.entries.forEach { policy ->
-                        SelectableOptionRow(
-                            label = policy.labelTr,
-                            badge = if (policy == CookiePolicy.BLOCK_ALL) "0-COOKIE" else "RAM",
-                            selected = settings.cookiePolicy == policy,
-                            onClick = { onUpdateSettings(settings.copy(cookiePolicy = policy)) }
-                        )
-                    }
-                }
-            }
-
-            // 4. SIFIR İZ & CİHAZ GÜVENLİĞİ
-            SectionHeader("SIFIR İZ & CİHAZ GÜVENLİĞİ")
+            // Device Security
+            SectionHeader("CİHAZ & EKRAN GÜVENLİĞİ")
             NeoCard(contentPadding = PaddingValues(14.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     NeoSwitchRow(
                         title = "Ekran Görüntüsü Engelleme (FLAG_SECURE)",
-                        subtitle = "Ekran kaydı, screenshot ve son uygulamalar önizlemesini gizler",
+                        subtitle = "Screenshot, ekran kaydı ve son uygulamalar önizlemesini engeller",
                         checked = settings.flagSecure,
                         onCheckedChange = { onUpdateSettings(settings.copy(flagSecure = it)) }
                     )
                     NeoSwitchRow(
-                        title = "Çıkışta Tüm İzleri Otomatik Sil",
-                        subtitle = "Uygulama kapatıldığında tüm önbellek ve depolamayı temizler",
-                        checked = settings.autoWipeOnExit,
-                        onCheckedChange = { onUpdateSettings(settings.copy(autoWipeOnExit = it)) }
-                    )
-                    NeoSwitchRow(
-                        title = "Arka Plana Alınınca Anında Temizle",
-                        subtitle = "Başka uygulamaya geçildiği anda tüm sekmeleri sıfırlar",
+                        title = "Arka Plana Alınınca Anında İmha Et",
+                        subtitle = "Uygulamadan çıkıldığı anda tüm sekmeleri ve RAM verisini sıfırlar",
                         checked = settings.autoWipeOnBackground,
                         onCheckedChange = { onUpdateSettings(settings.copy(autoWipeOnBackground = it)) }
                     )
@@ -337,8 +199,8 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. NEOBRUTALISM TEMA
-            SectionHeader("NEOBRUTALISM GÖRÜNÜM")
+            // Theme Mode
+            SectionHeader("NEOBRUTALISM TEMA")
             NeoCard(contentPadding = PaddingValues(14.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ThemeMode.entries.forEach { mode ->
@@ -379,15 +241,13 @@ fun SettingsScreen(
                         style = NeoTheme.type.body,
                         color = colors.textMuted
                     )
-                    NeoTextInput(
+                    NeoPinInput(
                         value = pinInput,
                         onValueChange = {
                             if (it.length <= 8) pinInput = it.filter { c -> c.isDigit() }
                             pinError = null
                         },
-                        placeholder = "Örn: 4829",
-                        keyboardType = KeyboardType.NumberPassword,
-                        isPassword = true
+                        placeholder = "4-8 haneli PIN"
                     )
                     if (!pinError.isNullOrBlank()) {
                         Text(pinError!!, style = NeoTheme.type.monoBold, color = colors.danger)
@@ -467,18 +327,15 @@ private fun SelectableOptionRow(
 }
 
 @Composable
-private fun NeoTextInput(
+private fun NeoPinInput(
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-    keyboardType: KeyboardType = KeyboardType.Text,
-    isPassword: Boolean = false
+    placeholder: String
 ) {
     val colors = NeoTheme.colors
     val shape = RoundedCornerShape(4.dp)
     Box(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .background(colors.elevated, shape)
             .border(2.dp, colors.border, shape)
@@ -493,8 +350,8 @@ private fun NeoTextInput(
             singleLine = true,
             textStyle = NeoTheme.type.mono.copy(color = colors.text),
             cursorBrush = SolidColor(colors.primary),
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-            visualTransformation = if (isPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+            visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth()
         )
     }
