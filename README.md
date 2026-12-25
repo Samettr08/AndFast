@@ -3,11 +3,11 @@
   <h1>⚡ AndFast</h1>
   <p><strong>Telefonunda tek bir iz bile bırakmayan, ücretsiz ve açık kaynaklı gizlilik tarayıcısı.</strong></p>
   <p>
-    <a href="https://github.com/Samettr08/AndFast/releases/latest/download/AndFast-release.apk">
-      <img src="https://img.shields.io/badge/📥_APK_İNDİR-v1.0.0_(Önerilen)-FDC800?style=for-the-badge&labelColor=141B29" alt="AndFast APK İndir" />
+    <a href="https://github.com/Samettr08/AndFast/raw/main/releases/AndFast-release.apk">
+      <img src="https://img.shields.io/badge/📥_APK_İNDİR-v1.0.0_(18_MB_Önerilen)-FDC800?style=for-the-badge&labelColor=141B29" alt="AndFast APK İndir" />
     </a>
-    <a href="https://github.com/Samettr08/AndFast/releases/latest">
-      <img src="https://img.shields.io/badge/Tüm_Sürümler-Releases-432DD7?style=for-the-badge&labelColor=141B29" alt="Releases" />
+    <a href="https://github.com/Samettr08/AndFast/tree/main/releases">
+      <img src="https://img.shields.io/badge/APK_Klasörü-releases/-432DD7?style=for-the-badge&labelColor=141B29" alt="APK Klasörü" />
     </a>
   </p>
 </div>
@@ -27,7 +27,7 @@ Normal tarayıcılar gezdiğin siteleri kaydeder, reklam şirketlerinin seni tak
 
 ## 📲 Nasıl Kurulur? (3 Adım)
 
-1. Yukarıdaki sarı **📥 APK İNDİR** butonuna bas (veya [Releases](https://github.com/Samettr08/AndFast/releases/latest) sayfasından `AndFast-release.apk` dosyasını indir).
+1. Yukarıdaki sarı **📥 APK İNDİR** butonuna bas (veya [`releases/`](releases/) klasöründen [`AndFast-release.apk`](https://github.com/Samettr08/AndFast/raw/main/releases/AndFast-release.apk) dosyasını indir; test için [`AndFast-debug.apk`](https://github.com/Samettr08/AndFast/raw/main/releases/AndFast-debug.apk) da mevcuttur).
 2. İndirdiğin dosyanın üstüne dokun. Telefonun izin isterse *"Bilinmeyen kaynaklardan yüklemeye izin ver"* seçeneğini aç.
 3. Uygulamayı aç — 5-10 saniye içinde şifreli tünel otomatik bağlanır ve kullanmaya başlayabilirsin.
 

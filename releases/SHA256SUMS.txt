@@ -1,0 +1,2 @@
+67acd570773cc6fc4ee409e51cec6398a7ec79373bee1544c5c526a84f58f494  AndFast-release.apk
+fa70f71184396a797b0f1e4c9b04bcaabf921267065e7b70ab00e16d512202fb  AndFast-debug.apk
