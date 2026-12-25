@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AndFast</string>
+    <string name="alias_notes">Notlar</string>
+    <string name="alias_calc">Hesaplayıcı</string>
+</resources>

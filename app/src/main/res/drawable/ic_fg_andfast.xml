@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Hard Neobrutalism offset shadow -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M34,30 L80,30 L80,58 C80,72 68,81 57,86 C46,81 34,72 34,58 Z" />
+    <!-- Yellow Neobrutalist Shield -->
+    <path
+        android:fillColor="#FDC800"
+        android:strokeColor="#000000"
+        android:strokeWidth="3.5"
+        android:pathData="M30,26 L76,26 L76,54 C76,68 64,77 53,82 C42,77 30,68 30,54 Z" />
+    <!-- Fast Lightning Bolt inside shield -->
+    <path
+        android:fillColor="#1C293C"
+        android:pathData="M56,36 L43,55 L52,55 L49,70 L64,50 L54,50 Z" />
+</vector>
